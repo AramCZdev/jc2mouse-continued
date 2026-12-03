@@ -12,6 +12,7 @@ It currently supports:
   - optional **right-side mouse overlay**
 - **Nintendo Switch 2 Pro Controller mode**
   - full gamepad via uinput
+- **Player 1 LED** on every connected controller
 
 ---
 
@@ -83,6 +84,14 @@ left = X, top = Y):
 sudo -E env JC2_FACE_BUTTONS=positional .venv/bin/jc2mouse run --auto --combined
 ```
 
+### Player LED
+
+When a controller connects, jc2mouse lights its **player 1** indicator (the
+first LED). This happens in single Joy-Con, combined, and Switch 2 Pro modes.
+
+The command is sent a few times because BLE writes can be dropped; if it does
+not stick on the first connect, reconnecting will set it again.
+
 ---
 
 ## Repository layout
@@ -92,6 +101,7 @@ sudo -E env JC2_FACE_BUTTONS=positional .venv/bin/jc2mouse run --auto --combined
 - `src/jc2mouse/ns2pro.py` — Switch 2 Pro Controller driver
 - `src/jc2mouse/buttons.py` — face-button label/position mapping
 - `src/jc2mouse/stick.py` — stick span calibration and scaling
+- `src/jc2mouse/leds.py` — player-LED command
 - `src/jc2mouse/mapper.py` — developer button-mapping helper
 - `scripts/setup.sh` — installs helper/service files
 - `scripts/jc2-session.sh` — session-mode helper

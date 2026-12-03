@@ -20,6 +20,7 @@ except Exception:
 
 from jc2mouse.stick import StickScaler
 from jc2mouse.buttons import switch_face_to_xbox
+from jc2mouse.leds import set_player_led
 
 
 BLUEZ = "org.bluez"
@@ -478,6 +479,10 @@ class NS2ProGamepad:
         await safe_start_notify()
         await asyncio.sleep(0.20)
         await send_init()
+
+        opts = {"type": Variant("s", "command")}
+        await set_player_led(lambda b: self._ctrl_ch.call_write_value(b, opts))
+
         _stderr("[ns2pro] Notifications enabled. Full gamepad mode active.")
 
     def _emit_btn(self, keycode: int, name: str, pressed: bool):

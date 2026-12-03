@@ -16,6 +16,7 @@ except Exception:
 
 from jc2mouse.stick import StickScaler
 from jc2mouse.buttons import switch_face_to_xbox
+from jc2mouse.leds import set_player_led
 
 import inspect
 import importlib.metadata as _ilmd
@@ -194,6 +195,20 @@ def decode_stick_12(b0: int, b1: int, b2: int) -> tuple[int, int]:
 def _stderr(msg: str):
     sys.stderr.write(msg + "\n")
     sys.stderr.flush()
+
+
+async def _apply_player_led(ctrl_ch, *, verbose: bool = False, tag: str = "jc2") -> None:
+    """Light the player-1 LED on a connected controller (best effort)."""
+    if ctrl_ch is None:
+        return
+
+    opts = {"type": Variant("s", "command")}
+
+    def on_error(ex: Exception) -> None:
+        if verbose:
+            _stderr(f"[{tag}][dbg] player LED write failed: {ex}")
+
+    await set_player_led(lambda b: ctrl_ch.call_write_value(b, opts), on_error=on_error)
 
 
 class JC2OpticalMouse:
@@ -808,6 +823,9 @@ class JC2OpticalMouse:
 
                 # Make sure we are actually receiving notifications (handler increments _notif_count).
                 if await self._wait_first_notification(timeout_s=60.0):
+                    # The controller is talking; claim player 1 on its LEDs.
+                    await _apply_player_led(self._ctrl_ch, verbose=self.verbose)
+
                     # Optional: if optical shows non-zero within a short time, great.
                     if await self._wait_optical_active(timeout_s=0.8):
                         _stderr("[jc2] Optical stream active.")
@@ -2205,6 +2223,7 @@ class _JC2Endpoint:
         await safe_start_notify()
         await asyncio.sleep(0.20)
         await send_optical_init()
+        await _apply_player_led(self._ctrl_ch, verbose=self.verbose)
 
     async def disconnect(self):
         if self._dev is None:
