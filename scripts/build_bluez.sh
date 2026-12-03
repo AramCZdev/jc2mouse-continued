@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+on_error() {
+  local rc=$?
+  echo "[bluez] ERROR: command failed with exit ${rc} at line ${BASH_LINENO[0]:-${LINENO}}" >&2
+  echo "[bluez] See the last lines above for the failing step." >&2
+  exit "${rc}"
+}
+trap on_error ERR
+
 BLUEZ_VER="${BLUEZ_VER:-5.72}"
 PREFIX="${PREFIX:-/opt/jc2mouse/bluez}"
 
@@ -24,17 +32,37 @@ URL="https://www.kernel.org/pub/linux/bluetooth/${TARBALL}"
 
 need_root() {
   if [[ "$(id -u)" -ne 0 ]]; then
-    echo "ERROR: run as root (sudo)" >&2
+    echo "[bluez] ERROR: must run as root (sudo): sudo scripts/build_bluez.sh" >&2
     exit 1
   fi
 }
 
 ensure_deps() {
-  command -v curl >/dev/null || { echo "Missing curl" >&2; exit 1; }
-  command -v make >/dev/null || { echo "Missing make" >&2; exit 1; }
-  command -v gcc >/dev/null || { echo "Missing gcc" >&2; exit 1; }
-  command -v python3 >/dev/null || { echo "Missing python3" >&2; exit 1; }
-  command -v tar >/dev/null || { echo "Missing tar" >&2; exit 1; }
+  local missing_tools=()
+  local missing_pkgs=()
+  local tool pkg
+
+  for tool in curl make gcc python3 tar pkg-config; do
+    command -v "${tool}" >/dev/null 2>&1 || missing_tools+=("${tool}")
+  done
+
+  if (( ${#missing_tools[@]} > 0 )); then
+    echo "[bluez] ERROR: missing required tools: ${missing_tools[*]}" >&2
+    echo "  Arch:   sudo pacman -S --needed base-devel curl python pkgconf" >&2
+    echo "  Debian: sudo apt install build-essential curl python3 pkg-config" >&2
+    exit 1
+  fi
+
+  for pkg in glib-2.0 dbus-1 libical libicalvcal readline libudev; do
+    pkg-config --exists "${pkg}" 2>/dev/null || missing_pkgs+=("${pkg}")
+  done
+
+  if (( ${#missing_pkgs[@]} > 0 )); then
+    echo "[bluez] ERROR: missing build libraries (pkg-config): ${missing_pkgs[*]}" >&2
+    echo "  Arch:   sudo pacman -S --needed glib2 dbus libical readline systemd-libs" >&2
+    echo "  Debian: sudo apt install libglib2.0-dev libdbus-1-dev libical-dev libreadline-dev libudev-dev" >&2
+    exit 1
+  fi
 }
 
 fetch() {
@@ -726,20 +754,56 @@ build_and_install() {
   mkdir -p "${BLD_DIR}"
   cd "${SRC_DIR}/bluez-${BLUEZ_VER}"
 
+  # libical 4.x split the legacy vObject API into libicalvcal, but BlueZ's
+  # Makefile still links the dummy phonebook plugin against -lical only.
+  # Add libicalvcal explicitly so obexd links (jc2mouse only needs bluetoothd,
+  # but a full `make install` builds every target).
+  local ical_libs="-lical -licalvcal"
+  if command -v pkg-config >/dev/null 2>&1; then
+    local detected
+    detected="$(pkg-config --libs libicalvcal 2>/dev/null || true)"
+    if [[ -n "${detected}" ]]; then
+      ical_libs="${detected}"
+    fi
+  fi
+  echo "[bluez] ICAL_LIBS=${ical_libs}"
+
   echo "[bluez] Configuring..."
-  ./configure \
+  if ! ./configure \
     --prefix="${PREFIX}" \
     --sysconfdir=/etc \
     --localstatedir=/var \
     --enable-experimental \
-    --disable-systemd
+    --disable-systemd; then
+    echo "[bluez] ERROR: configure failed." >&2
+    echo "  A build dependency is probably missing. Re-run the dependency check output above." >&2
+    echo "  Arch:   sudo pacman -S --needed base-devel glib2 dbus libical readline systemd-libs" >&2
+    exit 1
+  fi
 
   echo "[bluez] Building..."
-  make -j"$(nproc)"
+  if ! make -j"$(nproc)" ICAL_LIBS="${ical_libs}"; then
+    echo "[bluez] ERROR: build failed." >&2
+    echo "  If the linker reports undefined references such as writeMemVObject," >&2
+    echo "  isAPropertyOf, vObjectUStringZValue, fakeCString, or Parse_MIME_FromFile," >&2
+    echo "  the legacy libical vObject API is not being linked (libicalvcal)." >&2
+    echo "  Arch: sudo pacman -S libical; then re-run this script." >&2
+    exit 1
+  fi
 
   echo "[bluez] Installing to ${PREFIX}..."
   rm -rf "${PREFIX}"
-  make install
+  if ! make install ICAL_LIBS="${ical_libs}"; then
+    echo "[bluez] ERROR: 'make install' failed." >&2
+    echo "  The build itself succeeded; check permissions for ${PREFIX}." >&2
+    exit 1
+  fi
+
+  if [[ ! -x "${PREFIX}/libexec/bluetooth/bluetoothd" ]]; then
+    echo "[bluez] ERROR: install finished but bluetoothd is missing at:" >&2
+    echo "  ${PREFIX}/libexec/bluetooth/bluetoothd" >&2
+    exit 1
+  fi
 
   echo "[bluez] Installed bluetoothd at:"
   echo "  ${PREFIX}/libexec/bluetooth/bluetoothd"
