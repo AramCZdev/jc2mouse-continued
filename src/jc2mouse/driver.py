@@ -86,11 +86,16 @@ INVERT_X = False
 INVERT_Y = False
 
 # ---- Motion smoothing / resample ----
-MOTION_HZ = 120.0
-MOTION_MAX_PER_TICK = 60  # 60*120 = 7200/sec throughput
-MOTION_IDLE_CUTOFF_S = 0.060  # if no motion for 60ms, start braking
+# 240 Hz keeps the emit tick well below the controller's own report interval,
+# so accumulated motion is written out without adding visible lag.
+MOTION_HZ = 240.0
+MOTION_MAX_PER_TICK = 60  # 60*240 = 14400/sec throughput
+MOTION_IDLE_CUTOFF_S = 0.045  # if no motion for 45ms, start braking
 MOTION_IDLE_BRAKE = 0.35  # keep 35% of backlog each tick when idle
 MOTION_IDLE_ZERO = 1.0  # if backlog smaller than this, zero it
+# Emit the whole backlog each tick instead of dribbling 25% of it out.
+# The per-tick cap still prevents huge jumps.
+MOTION_DRAIN_FRACTION = 1.0
 
 # ---- Stick location (3 bytes packed for X/Y 12-bit) ----
 # Right JC2: stick bytes at data[13:16]
@@ -1458,9 +1463,9 @@ class JC2OpticalMouse:
         async def _pump():
             period = 1.0 / MOTION_HZ
 
-            # Drain behavior (close to perfect)
-            DRAIN_FRACTION = 0.25
-            MIN_PER_TICK = 1.0
+            # Drain behavior: emit the whole backlog, capped per tick so a
+            # burst can't jump the cursor across the screen.
+            DRAIN_FRACTION = MOTION_DRAIN_FRACTION
             MAX_PER_TICK = float(MOTION_MAX_PER_TICK)
 
             while True:
@@ -1495,7 +1500,7 @@ class JC2OpticalMouse:
 
                 mag = (ax * ax + ay * ay) ** 0.5
                 per_tick = mag * DRAIN_FRACTION
-                per_tick = clamp(per_tick, MIN_PER_TICK, MAX_PER_TICK)
+                per_tick = min(per_tick, MAX_PER_TICK)
 
                 if mag > 0.0:
                     out_dx = ax * (per_tick / mag)
@@ -2420,8 +2425,7 @@ async def run_combined(
         nonlocal wheel_accum
         period = 1.0 / MOTION_HZ
 
-        DRAIN_FRACTION = 0.25
-        MIN_PER_TICK = 1.0
+        DRAIN_FRACTION = MOTION_DRAIN_FRACTION
         MAX_PER_TICK = float(MOTION_MAX_PER_TICK)
 
         while True:
@@ -2451,7 +2455,7 @@ async def run_combined(
                     continue
 
             mag = (ax * ax + ay * ay) ** 0.5
-            per_tick = clamp(mag * DRAIN_FRACTION, MIN_PER_TICK, MAX_PER_TICK)
+            per_tick = min(mag * DRAIN_FRACTION, MAX_PER_TICK)
 
             if mag > 0.0:
                 out_dx = ax * (per_tick / mag)
@@ -2475,7 +2479,7 @@ async def run_combined(
     async def emit_loop():
         nonlocal right_mouse_mode, wheel_accum
 
-        period = 1.0 / 120.0
+        period = 1.0 / MOTION_HZ
         last_print = 0.0
         last_l_cnt = 0
         last_r_cnt = 0
@@ -2633,7 +2637,7 @@ async def run_combined(
                         norm = clamp((mag - STICK_DEADZONE_12) / max(1.0, (2048 - STICK_DEADZONE_12)), 0.0, 1.0)
                         speed_lines_per_sec = (norm ** SCROLL_CURVE_POWER) * SCROLL_MAX_LINES_PER_SEC
                         direction = 1.0 if dy > 0 else -1.0
-                        wheel_accum += direction * speed_lines_per_sec * (1.0 / 40.0)
+                        wheel_accum += direction * speed_lines_per_sec * period
 
                         step = int(clamp(wheel_accum, -SCROLL_MAX_STEP, SCROLL_MAX_STEP))
                         if step != 0:

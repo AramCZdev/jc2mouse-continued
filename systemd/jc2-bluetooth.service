@@ -7,8 +7,9 @@ Conflicts=bluetooth.service
 
 [Service]
 Type=simple
-# This path will be created by our setup script:
-ExecStart=/opt/jc2mouse/bluez/libexec/bluetooth/bluetoothd -E -n -d
+# This path will be created by our setup script.
+# Do NOT add -d here: per-packet debug logging adds noticeable input latency.
+ExecStart=/opt/jc2mouse/bluez/libexec/bluetooth/bluetoothd -E -n
 Restart=on-failure
 RestartSec=1
 

@@ -404,6 +404,29 @@ c=(2080,2157) sp=(1320,1180,1203,1267)
 Spans are learned fresh each session and never shrink, so one extreme reading
 does not permanently reduce the range.
 
+### 7) Input feels delayed
+
+Mouse motion is now emitted at `240 Hz` with the full accumulated delta written
+each tick, so jc2mouse no longer adds the old smoothing delay.
+
+If controls still lag:
+
+- Make sure the patched `bluetoothd` unit does **not** pass `-d`. Debug logging
+  journals every BLE packet and adds real input latency. The shipped
+  `systemd/jc2-bluetooth.service` no longer enables it; if you installed an
+  older copy, update it and restart:
+
+  ```bash
+  sudo sed -i 's/ -E -n -d/ -E -n/' /etc/systemd/system/jc2-bluetooth.service
+  sudo systemctl daemon-reload
+  sudo systemctl restart jc2-bluetooth.service
+  ```
+
+- Some BLE stacks pick a long connection interval (30–50 ms). If stock
+  Bluetooth is stable on your system, try `--session off` and compare.
+- Keep the controller close to the adapter and avoid USB 3 / Wi-Fi interference
+  near the Bluetooth radio.
+
 ---
 
 ## Notes
