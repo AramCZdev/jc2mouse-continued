@@ -14,6 +14,8 @@ try:
 except Exception:
     from evdev.device import AbsInfo  # fallback
 
+from jc2mouse.stick import StickScaler
+
 import inspect
 import importlib.metadata as _ilmd
 
@@ -247,6 +249,7 @@ class JC2OpticalMouse:
         self._stick_center_y12: int | None = None
         self._stick_cal_x: list[int] = []
         self._stick_cal_y: list[int] = []
+        self._stick_scaler = StickScaler()
 
         # scroll accumulator + timing (mouse mode)
         self._wheel_accum = 0.0
@@ -968,6 +971,22 @@ class JC2OpticalMouse:
 
         return x12, y12, self._stick_center_x12, self._stick_center_y12
 
+    def _stick_delta(self, x12: int, y12: int, cx: int, cy: int) -> tuple[int, int]:
+        """Return deadzoned, full-scale signed deltas in [-2048, 2048].
+
+        Raw convention: x increases right, y increases down. Callers flip the
+        sign if they need a different orientation.
+        """
+        dx = x12 - cx
+        dy = y12 - cy
+
+        if abs(dx) <= STICK_DEADZONE_12:
+            dx = 0
+        if abs(dy) <= STICK_DEADZONE_12:
+            dy = 0
+
+        return self._stick_scaler.normalize(dx, dy)
+
     def _emit_scroll_from_stick(self, x12: int, y12: int, cx: int, cy: int, now: float) -> bool:
         """Mouse mode scroll from stick Y deflection."""
         # Need dt
@@ -980,8 +999,8 @@ class JC2OpticalMouse:
         dt = float(self._last_notif_dt)
 
 
-        dy = y12 - cy
-        if abs(dy) <= STICK_DEADZONE_12:
+        _dx, dy = self._stick_delta(x12, y12, cx, cy)
+        if dy == 0:
             return False
 
         mag = min(abs(dy), 2048)
@@ -1020,14 +1039,9 @@ class JC2OpticalMouse:
         Right Joy-Con held sideways rail-up is a clockwise rotation.
         Left  Joy-Con held sideways rail-up is a counter-clockwise rotation.
         """
-        dx = x12 - cx
-        dy = cy - y12  # invert so up is positive
-
-        # deadzone
-        if abs(dx) <= STICK_DEADZONE_12:
-            dx = 0
-        if abs(dy) <= STICK_DEADZONE_12:
-            dy = 0
+        sx, sy = self._stick_delta(x12, y12, cx, cy)
+        dx = sx
+        dy = -sy  # raw y is down-positive; gamepad uses up-positive
 
         # Rotate 90° depending on side
         if self.side == "left":
@@ -1604,6 +1618,7 @@ async def run(mac: str, *, status: bool = True, status_hz: float = 5.0, verbose:
                         f"stick={sr0:02x}{sr1:02x}{sr2:02x} "
                         f"sx12={drv._last_stick_x12:4d} sy12={drv._last_stick_y12:4d} "
                         f"c=({cx if cx is not None else -1},{cy if cy is not None else -1}) "
+                        f"sp={drv._stick_scaler.spans()} "
                         f"opt=[{opt_s}]   "
                     )
                     sys.stderr.flush()
@@ -1687,6 +1702,7 @@ class _JC2Endpoint:
         self.last_stick_raw = (0, 0, 0)
         self.last_stick_x12 = 0
         self.last_stick_y12 = 0
+        self._stick_scaler = StickScaler()
 
         # buttons (decoded booleans)
         self.btn = {}
@@ -1996,6 +2012,19 @@ class _JC2Endpoint:
             self._stick_center_y12 = int(cy)
 
         return x12, y12, self._stick_center_x12, self._stick_center_y12
+
+    def _stick_delta(self) -> tuple[int, int] | None:
+        if self._stick_center_x12 is None or self._stick_center_y12 is None:
+            return None
+        dx = self.last_stick_x12 - self._stick_center_x12
+        dy = self.last_stick_y12 - self._stick_center_y12
+
+        if abs(dx) <= STICK_DEADZONE_12:
+            dx = 0
+        if abs(dy) <= STICK_DEADZONE_12:
+            dy = 0
+
+        return self._stick_scaler.normalize(dx, dy)
 
     def _handle_optical_motion(self, data: bytes, now: float):
         if len(data) < OPT_OFFSET + OPT_LEN:
@@ -2537,21 +2566,16 @@ async def run_combined(
 
             # Left stick -> ABS_X/ABS_Y (NO rotation in combined mode)
             if left._stick_center_x12 is not None and left._stick_center_y12 is not None:
-                dx = left.last_stick_x12 - left._stick_center_x12
-                dy = left.last_stick_y12 - left._stick_center_y12  # down positive
+                delta = left._stick_delta()
+                if delta is not None:
+                    dx, dy = delta
 
+                    dx = int(clamp(dx, -2048, 2048))
+                    dy = int(clamp(dy, -2048, 2048))
 
-                if abs(dx) <= STICK_DEADZONE_12:
-                    dx = 0
-                if abs(dy) <= STICK_DEADZONE_12:
-                    dy = 0
-
-                dx = int(clamp(dx, -2048, 2048))
-                dy = int(clamp(dy, -2048, 2048))
-
-                ax, ay = _abs_from_rxry(dx, dy)
-                pad_dirty |= ui._emit_axis(e.ABS_X, "lx", ax)
-                pad_dirty |= ui._emit_axis(e.ABS_Y, "ly", ay)
+                    ax, ay = _abs_from_rxry(dx, dy)
+                    pad_dirty |= ui._emit_axis(e.ABS_X, "lx", ax)
+                    pad_dirty |= ui._emit_axis(e.ABS_Y, "ly", ay)
 
             # ===== RIGHT contribution (only when NOT in right-mouse mode) =====
             if not right_mouse_mode:
@@ -2590,20 +2614,16 @@ async def run_combined(
 
                 # Right stick -> ABS_RX/ABS_RY (NO rotation in combined mode)
                 if right._stick_center_x12 is not None and right._stick_center_y12 is not None:
-                    dx = right.last_stick_x12 - right._stick_center_x12
-                    dy = right.last_stick_y12 - right._stick_center_y12  # down positive
+                    delta = right._stick_delta()
+                    if delta is not None:
+                        dx, dy = delta
 
-                    if abs(dx) <= STICK_DEADZONE_12:
-                        dx = 0
-                    if abs(dy) <= STICK_DEADZONE_12:
-                        dy = 0
+                        dx = int(clamp(dx, -2048, 2048))
+                        dy = int(clamp(dy, -2048, 2048))
 
-                    dx = int(clamp(dx, -2048, 2048))
-                    dy = int(clamp(dy, -2048, 2048))
-
-                    ax, ay = _abs_from_rxry(dx, dy)
-                    pad_dirty |= ui._emit_axis(ABS_RX, "rx", ax)
-                    pad_dirty |= ui._emit_axis(ABS_RY, "ry", ay)
+                        ax, ay = _abs_from_rxry(dx, dy)
+                        pad_dirty |= ui._emit_axis(ABS_RX, "rx", ax)
+                        pad_dirty |= ui._emit_axis(ABS_RY, "ry", ay)
 
             # Flush pad writes every tick where anything changed (fixes "laggy left" during mouse overlay)
             if pad_dirty:
@@ -2628,8 +2648,9 @@ async def run_combined(
 
                 # scroll via right stick Y deflection (simple)
                 if right._stick_center_y12 is not None:
-                    dy = right.last_stick_y12 - right._stick_center_y12
-                    if abs(dy) > STICK_DEADZONE_12:
+                    delta = right._stick_delta()
+                    dy = delta[1] if delta is not None else 0
+                    if dy != 0:
                         mag = min(abs(dy), 2048)
                         norm = clamp((mag - STICK_DEADZONE_12) / max(1.0, (2048 - STICK_DEADZONE_12)), 0.0, 1.0)
                         speed_lines_per_sec = (norm ** SCROLL_CURVE_POWER) * SCROLL_MAX_LINES_PER_SEC

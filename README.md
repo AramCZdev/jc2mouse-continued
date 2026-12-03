@@ -360,6 +360,23 @@ On some systems, if the first Joy-Con falls out of pairing state before the seco
 
 If a Joy-Con enters mouse mode but optical data does not become active immediately, re-run and try again. This is known to occasionally happen during bring-up and is not always a permanent failure.
 
+### 6) Stick only reaches part of the axis range
+
+Joy-Con 2 sticks are 12-bit but only travel about `900..3400` raw, with a rest
+point that is not the midpoint. Scaling by the full `2048` half-range made a
+physical full push read as roughly 60%.
+
+jc2mouse now seeds each direction's span just under the real travel and widens
+it as the stick is used, so a full push reaches the edge of the virtual axis.
+Run with `--verbose` to see the current centre and spans:
+
+```text
+c=(2080,2157) sp=(1320,1180,1203,1267)
+```
+
+Spans are learned fresh each session and never shrink, so one extreme reading
+does not permanently reduce the range.
+
 ---
 
 ## Notes

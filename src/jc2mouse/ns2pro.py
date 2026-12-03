@@ -18,6 +18,8 @@ try:
 except Exception:
     from evdev.device import AbsInfo
 
+from jc2mouse.stick import StickScaler
+
 
 BLUEZ = "org.bluez"
 OM_IFACE = "org.freedesktop.DBus.ObjectManager"
@@ -162,6 +164,18 @@ class _StickCal:
         self.last_raw = (0, 0, 0)
         self.last_x12 = 0
         self.last_y12 = 0
+        self.scaler = StickScaler()
+
+    def normalize(self, x12: int, y12: int, cx: int, cy: int) -> tuple[int, int]:
+        dx = x12 - cx
+        dy = y12 - cy  # down positive
+
+        if abs(dx) <= STICK_DEADZONE_12:
+            dx = 0
+        if abs(dy) <= STICK_DEADZONE_12:
+            dy = 0
+
+        return self.scaler.normalize(dx, dy)
 
     def feed(self, data: bytes) -> tuple[int, int, int, int] | None:
         if len(data) <= self.base + 2:
@@ -504,7 +518,7 @@ class NS2ProGamepad:
 
         if l is not None:
             x12, y12, cx, cy = l
-            dx, dy = _normalize_stick(x12, y12, cx, cy)
+            dx, dy = self.left_stick.normalize(x12, y12, cx, cy)
 
             if INVERT_LEFT_STICK_Y:
                 dy = -dy
@@ -517,7 +531,7 @@ class NS2ProGamepad:
 
         if r is not None:
             x12, y12, cx, cy = r
-            dx, dy = _normalize_stick(x12, y12, cx, cy)
+            dx, dy = self.right_stick.normalize(x12, y12, cx, cy)
 
             if INVERT_RIGHT_STICK_Y:
                 dy = -dy
