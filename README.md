@@ -68,6 +68,21 @@ So the normal recommendation is:
 - Exposed as a full virtual gamepad
 - Can also be run directly through the dedicated ns2pro path if needed
 
+### Face-button mapping
+
+The virtual device keeps an **Xbox layout**, so Steam and games recognise it
+without special handling. By default it also preserves the **printed Switch 2
+labels**: pressing **A** produces A, **B** produces B, **X** produces X, and
+**Y** produces Y, even though that puts A in the east position rather than the
+Xbox south position.
+
+If you prefer Xbox physical positions instead (bottom = A, right = B,
+left = X, top = Y):
+
+```bash
+sudo -E env JC2_FACE_BUTTONS=positional .venv/bin/jc2mouse run --auto --combined
+```
+
 ---
 
 ## Repository layout
@@ -75,6 +90,8 @@ So the normal recommendation is:
 - `src/jc2mouse/cli.py` — CLI, discovery, session handling
 - `src/jc2mouse/driver.py` — Joy-Con 2 driver logic
 - `src/jc2mouse/ns2pro.py` — Switch 2 Pro Controller driver
+- `src/jc2mouse/buttons.py` — face-button label/position mapping
+- `src/jc2mouse/stick.py` — stick span calibration and scaling
 - `src/jc2mouse/mapper.py` — developer button-mapping helper
 - `scripts/setup.sh` — installs helper/service files
 - `scripts/jc2-session.sh` — session-mode helper

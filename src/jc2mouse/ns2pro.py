@@ -19,6 +19,7 @@ except Exception:
     from evdev.device import AbsInfo
 
 from jc2mouse.stick import StickScaler
+from jc2mouse.buttons import switch_face_to_xbox
 
 
 BLUEZ = "org.bluez"
@@ -95,9 +96,8 @@ STICK_RECENTER_ALPHA = 0.02
 INVERT_LEFT_STICK_Y = True
 INVERT_RIGHT_STICK_Y = True
 
-# Steam often expects Xbox X/Y positions rather than Nintendo printed labels.
-# Set this True if Steam shows X and Y flipped.
-COMPAT_SWAP_WEST_NORTH = True
+# Face buttons keep their printed Switch labels by default (A->A, B->B, ...).
+# Set JC2_FACE_BUTTONS=positional to map by physical position instead.
 
 # same 12-bit Nintendo packing
 def decode_stick_12(b0: int, b1: int, b2: int) -> tuple[int, int]:
@@ -544,14 +544,13 @@ class NS2ProGamepad:
         b5 = self.last_b5
         b6 = self.last_b6
 
-        # Nintendo physical positions -> Xbox positional buttons
-        south = bool(b4 & BIT_B)   # physical south
-        east  = bool(b4 & BIT_A)   # physical east
-        west  = bool(b4 & BIT_Y)   # physical west
-        north = bool(b4 & BIT_X)   # physical north
+        # Printed Switch labels -> Xbox labelled buttons (A->A, B->B, X->X, Y->Y)
+        a = bool(b4 & BIT_A)   # printed A (physical east)
+        b = bool(b4 & BIT_B)   # printed B (physical south)
+        x = bool(b4 & BIT_X)   # printed X (physical north)
+        y = bool(b4 & BIT_Y)   # printed Y (physical west)
 
-        if COMPAT_SWAP_WEST_NORTH:
-            west, north = north, west
+        south, east, west, north = switch_face_to_xbox(a, b, x, y)
 
         self._emit_btn(e.BTN_SOUTH, "south", south)
         self._emit_btn(e.BTN_EAST,  "east",  east)

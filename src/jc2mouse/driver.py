@@ -15,6 +15,7 @@ except Exception:
     from evdev.device import AbsInfo  # fallback
 
 from jc2mouse.stick import StickScaler
+from jc2mouse.buttons import switch_face_to_xbox
 
 import inspect
 import importlib.metadata as _ilmd
@@ -1203,31 +1204,14 @@ class JC2OpticalMouse:
                 #   Xbox X = BTN_WEST
                 #   Xbox Y = BTN_NORTH
                 #
-                # Therefore:
-                #   BTN_SOUTH (A) = physical A
-                #   BTN_EAST  (B) = physical X
-                #   BTN_WEST  (X) = physical B
-                #   BTN_NORTH (Y) = physical Y
-                #
-                # Note: Some stacks can appear to "swap" certain face buttons depending on
-                # mapping layers (Steam/SDL/browser APIs). If needed, enable the compat swaps
-                # below — but they are NOT treated as hardware truths.
-
-                COMPAT_SWAP_SOUTH_EAST = False  # swap A/B positions
-                COMPAT_SWAP_WEST_NORTH = True  # swap X/Y positions
+                # The virtual device stays Xbox-shaped, but the printed Switch
+                # labels are preserved: pressing A produces Xbox A, pressing B
+                # produces Xbox B, and so on. Set JC2_FACE_BUTTONS=positional
+                # to map by physical position instead.
 
                 # Physical Joy-Con letters from packet:
                 # a,b,x,y correspond to the printed labels on the Joy-Con.
-                # For rail-up sideways, map by physical position as described above.
-                gp_south = a   # Xbox A  (bottom)  <- Joy-Con A
-                gp_east  = x   # Xbox B  (right)   <- Joy-Con X
-                gp_west  = b   # Xbox X  (left)    <- Joy-Con B
-                gp_north = y   # Xbox Y  (top)     <- Joy-Con Y
-
-                if COMPAT_SWAP_SOUTH_EAST:
-                    gp_south, gp_east = gp_east, gp_south
-                if COMPAT_SWAP_WEST_NORTH:
-                    gp_west, gp_north = gp_north, gp_west
+                gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(a, b, x, y)
 
                 # shoulders: SL/SR -> LB/RB
                 gp_tl = sl
@@ -1323,19 +1307,12 @@ class JC2OpticalMouse:
                 phys_down  = dleft
                 phys_left  = dup
 
-                LCOMPAT_SWAP_SOUTH_EAST = False  # swap A/B positions
-                LCOMPAT_SWAP_WEST_NORTH = True  # swap X/Y positions
-
-                # Map to Xbox face buttons (positional)
+                # Map the rotated d-pad to Xbox face buttons positionally:
+                # Up -> Y (north), Right -> B (east), Down -> A (south), Left -> X (west).
                 gp_north = phys_up     # Xbox Y
                 gp_east  = phys_right  # Xbox B
                 gp_south = phys_down   # Xbox A
                 gp_west  = phys_left   # Xbox X
-
-                if LCOMPAT_SWAP_SOUTH_EAST:
-                    gp_south, gp_east = gp_east, gp_south
-                if LCOMPAT_SWAP_WEST_NORTH:
-                    gp_west, gp_north = gp_north, gp_west
 
                 # SL/SR should act as LB/RB in horizontal mode
                 gp_tl = sl
@@ -2493,19 +2470,9 @@ async def run_combined(
         BTN_MISC = getattr(e, "BTN_MISC", e.BTN_MODE)
 
         # Combined mode is VERTICAL orientation.
-        # Face buttons should be Xbox positional:
-        #   South=A, East=B, West=X, North=Y
-        #
-        # Right Joy-Con letters in vertical orientation:
-        #   a = east, b = south, x = north, y = west
-        #
-        # Therefore:
-        #   gp_south(A) = b
-        #   gp_east (B) = a
-        #   gp_west (X) = y
-        #   gp_north(Y) = x
-        COMPAT_SWAP_SOUTH_EAST = False
-        COMPAT_SWAP_WEST_NORTH = True  # set True only if Steam shows X/Y swapped
+        # The virtual device stays Xbox-shaped (South=A, East=B, West=X, North=Y),
+        # but the printed Switch labels are preserved: Switch A/B/X/Y map to
+        # Xbox A/B/X/Y. Set JC2_FACE_BUTTONS=positional for position mapping.
 
         while True:
             await asyncio.sleep(period)
@@ -2590,16 +2557,8 @@ async def run_combined(
                 guide = bool(right.btn.get("home", False))
                 r3 = bool(right.btn.get("r3", False))
 
-                # Xbox positional face mapping (vertical)
-                gp_south = b   # A
-                gp_east  = a   # B
-                gp_west  = y   # X
-                gp_north = x   # Y
-
-                if COMPAT_SWAP_SOUTH_EAST:
-                    gp_south, gp_east = gp_east, gp_south
-                if COMPAT_SWAP_WEST_NORTH:
-                    gp_west, gp_north = gp_north, gp_west
+                # Xbox layout, Switch printed labels (see buttons.py)
+                gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(a, b, x, y)
 
                 pad_dirty |= ui._emit_btn(e.BTN_SOUTH, "south", gp_south)
                 pad_dirty |= ui._emit_btn(e.BTN_EAST,  "east",  gp_east)
