@@ -289,6 +289,38 @@ sudo -E .venv/bin/jc2mouse run --auto --combined --session off --disconnect-on-e
 
 ---
 
+## Exit codes and diagnostics
+
+Expected failures print a short reason plus a numbered **What to try** list, and
+exit with a stable code:
+
+| Code | Meaning |
+| ---: | --- |
+| 0 | Success |
+| 1 | Unexpected / internal error |
+| 2 | Invalid command-line usage |
+| 3 | Missing privileges (root, uinput, BlueZ permissions) |
+| 4 | Bluetooth stack or adapter unavailable |
+| 5 | No matching controller found |
+| 6 | Controller found, but connection / GATT setup failed |
+| 7 | Bluetooth session-mode switch failed |
+| 130 | Interrupted (Ctrl+C) |
+
+Example:
+
+```text
+ERROR [CONNECT 6]: Controller connection failed
+  The Bluetooth LE link was aborted before setup completed.
+
+What to try:
+  1) Put the controller in pairing mode and hold the small PAIR button until it connects.
+  2) Do not press other buttons while it connects.
+```
+
+`run` and `ns2pro` accept `--verbose`, which also prints the underlying exception.
+
+---
+
 ## Troubleshooting
 
 ### 1) Stock works, but `--session auto` fails

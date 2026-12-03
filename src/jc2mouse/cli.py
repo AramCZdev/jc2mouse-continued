@@ -16,6 +16,17 @@ from dbus_next.errors import DBusError
 from jc2mouse.driver import run as run_driver, run_combined
 from jc2mouse.ns2pro import run_ns2_pro
 from jc2mouse.mapper import run_button_wizard
+from jc2mouse.errors import (
+    BluetoothUnavailableError,
+    DeviceNotFoundError,
+    ExitCode,
+    JC2Error,
+    PrivilegeError,
+    SessionModeError,
+    UsageError,
+    bluetooth_hints,
+    explain,
+)
 
 BLUEZ = "org.bluez"
 OM_IFACE = "org.freedesktop.DBus.ObjectManager"
@@ -41,12 +52,37 @@ JC2_BT_SERVICE = "jc2-bluetooth.service"
 
 def _require_root():
     if os.geteuid() != 0:
-        print("ERROR: must run as root (sudo) for uinput + session control", file=sys.stderr)
-        raise SystemExit(1)
+        raise PrivilegeError(
+            "This command needs root for uinput and Bluetooth session control.",
+            hints=[
+                "Re-run it with sudo: sudo -E .venv/bin/jc2mouse ...",
+                "The -E flag preserves PATH so the virtualenv entry point resolves.",
+            ],
+        )
 
 
 def _call_session(cmd: str):
-    subprocess.check_call(["/usr/local/sbin/jc2-session", cmd])
+    try:
+        subprocess.check_call(["/usr/local/sbin/jc2-session", cmd])
+    except FileNotFoundError as ex:
+        raise SessionModeError(
+            "The jc2-session helper is not installed.",
+            hints=[
+                "Install it with: sudo scripts/setup.sh",
+                "Or avoid session mode by passing --session off.",
+            ],
+            cause=ex,
+        ) from ex
+    except subprocess.CalledProcessError as ex:
+        raise SessionModeError(
+            f"/usr/local/sbin/jc2-session {cmd} exited with status {ex.returncode}.",
+            hints=[
+                "Inspect the unit: systemctl status jc2-bluetooth.service --no-pager -l",
+                "If the patched daemon is missing: sudo scripts/build_bluez.sh",
+                "To stay on stock Bluetooth: pass --session off.",
+            ],
+            cause=ex,
+        ) from ex
 
 
 def _service_is_active(unit: str) -> bool:
@@ -213,7 +249,19 @@ async def discover_jc2(
     - otherwise scan for LIVE advertisers (valid RSSI) within timeout
     - never auto-select stale cache (RSSI None/-999)
     """
-    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    except Exception as ex:
+        raise BluetoothUnavailableError(
+            "Could not connect to the system D-Bus / BlueZ.",
+            hints=[
+                "Make sure Bluetooth is running: sudo systemctl enable --now bluetooth.service",
+                "Check the adapter is visible: bluetoothctl list",
+                "If you are in a container or headless session, the system bus must be available.",
+            ],
+            cause=ex,
+        ) from ex
+
     objects = await _get_managed_objects(bus)
 
     all_now: List[Dict[str, Any]] = []
@@ -234,7 +282,10 @@ async def discover_jc2(
 
     adapters = _find_adapters(objects)
     if not adapters:
-        raise RuntimeError("No Bluetooth adapter found (org.bluez.Adapter1).")
+        raise BluetoothUnavailableError(
+            "No Bluetooth adapter found (org.bluez.Adapter1).",
+            hints=bluetooth_hints(),
+        )
 
     adapter_path = next((p for p in adapters if p.endswith("/hci0")), adapters[0])
     ad_intro = await bus.introspect(BLUEZ, adapter_path)
@@ -266,10 +317,18 @@ async def discover_jc2(
             if "Resource Not Ready" in msg or "In Progress" in msg:
                 await asyncio.sleep(min(0.15 + attempt * 0.10, 0.8))
                 continue
-            raise RuntimeError(f"StartDiscovery failed: {ex}")
+            raise BluetoothUnavailableError(
+                f"StartDiscovery failed: {ex}",
+                hints=bluetooth_hints(),
+                cause=ex,
+            ) from ex
 
     if last_ex is not None:
-        raise RuntimeError(f"StartDiscovery failed: {last_ex}")
+        raise BluetoothUnavailableError(
+            f"StartDiscovery failed: {last_ex}",
+            hints=bluetooth_hints(),
+            cause=last_ex,
+        ) from last_ex
 
 
     candidates_live: Dict[str, Dict[str, Any]] = {}
@@ -339,25 +398,14 @@ async def _disconnect_device_by_mac(mac: str) -> bool:
         return False
 
 
-def _friendly_connect_error(ex: Exception) -> str:
-    s = str(ex)
-    # You saw: dbus_next.errors.DBusError: le-connection-abort-by-local
-    if "le-connection-abort-by-local" in s:
-        return (
-            "Bluetooth LE connection was aborted locally.\n"
-            "Most commonly this happens if the Joy-Con wasn’t in the right state.\n\n"
-            "Try this:\n"
-            "  1) Hold the small PAIR button on the rail until you see “Connected”.\n"
-            "  2) Do NOT press other buttons while it’s connecting.\n"
-            "  3) If it keeps happening, tap PAIR once, wait 2s, then run again.\n"
-        )
-    return s
-
 def _should_skip_disconnect_cleanup_on_error(ex: BaseException) -> bool:
     """
     Suppress exit-time Device1.Disconnect only for early startup/connect failures,
     to avoid reintroducing connect/disconnect races during bring-up.
     """
+    if isinstance(ex, JC2Error):
+        return ex.skip_disconnect_cleanup
+
     s = str(ex)
 
     startup_markers = (
@@ -387,11 +435,40 @@ async def _pick_auto_device(
         prefer_connected=prefer_connected,
     )
     if not pick:
-        raise SystemExit(f"ERROR: could not find a {label.upper()} Joy-Con 2 (no LIVE advertisers found).")
+        if side == "left":
+            hints = [
+                "Hold PAIR on the LEFT Joy-Con until it appears in the scan.",
+                "Make sure the left Joy-Con has charge and is not connected to a Switch 2.",
+                "Run `jc2mouse scan` to confirm it is advertising before using --combined.",
+            ]
+        elif side == "right":
+            hints = [
+                "Hold PAIR on the RIGHT Joy-Con until it appears in the scan.",
+                "Make sure the right Joy-Con has charge and is not connected to a Switch 2.",
+                "Run `jc2mouse scan` to confirm it is advertising before using --combined.",
+            ]
+        else:
+            hints = [
+                "Hold the small PAIR button until the controller appears.",
+                "Do not press other buttons while it is connecting.",
+                "Run `jc2mouse scan --timeout 8` to list what is advertising.",
+                "If it is still paired to a Switch 2, disconnect it there first.",
+            ]
+        raise DeviceNotFoundError(
+            f"Could not find a {label.upper()} Joy-Con 2 (no LIVE advertisers seen).",
+            hints=hints,
+        )
     return pick
 
-def main():
-    ap = argparse.ArgumentParser(prog="jc2mouse")
+def _main():
+    ap = argparse.ArgumentParser(
+        prog="jc2mouse",
+        epilog=(
+            "Exit codes: 0 ok, 1 error, 2 usage, 3 privileges, "
+            "4 Bluetooth unavailable, 5 controller not found, "
+            "6 connection failed, 7 session mode failed, 130 interrupted."
+        ),
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Show bluetooth session status")
@@ -501,17 +578,26 @@ def main():
             sys.stderr.flush()
 
             if not live:
-                raise RuntimeError("No LIVE Joy-Con 2 advertisers found.")
+                raise DeviceNotFoundError(
+                    "No LIVE Joy-Con 2 advertisers found.",
+                    hints=[
+                        "Hold the PAIR button until the controller starts advertising.",
+                        "Do not press other buttons while it is advertising.",
+                        "Check the controller has charge and is not connected to a Switch 2.",
+                        "If it is already connected, it may not advertise; run the driver instead of scanning.",
+                    ],
+                )
 
         try:
             asyncio.run(_do_scan())
         except KeyboardInterrupt:
             print("\n[jc2] Stopped.", file=sys.stderr)
-            return 130
+            return int(ExitCode.INTERRUPTED)
+        except JC2Error:
+            raise
         except Exception as ex:
-            print(f"ERROR: {ex}", file=sys.stderr)
-            return 1
-        return 0
+            raise explain(ex, context="scan") from ex
+        return int(ExitCode.OK)
 
     if args.cmd == "run":
         started_session = False
@@ -526,11 +612,19 @@ def main():
             if args.combined:
                 try:
                     started_session = _ensure_session(args.session)
+                except JC2Error:
+                    raise
                 except Exception as ex:
-                    raise SystemExit(f"ERROR: failed to enter session mode: {ex}")
+                    raise explain(ex, context="entering session mode") from ex
 
                 if not args.auto:
-                    raise SystemExit("ERROR: combined mode currently requires --auto (it will auto-pick left+right).")
+                    raise UsageError(
+                        "Combined mode currently requires --auto (it auto-picks left and right).",
+                        hints=[
+                            "Run: jc2mouse run --auto --combined --session off",
+                            "Single-controller mode can use --mac <address> instead.",
+                        ],
+                    )
 
                 prefer_connected = not args.no_prefer_connected
 
@@ -577,18 +671,21 @@ def main():
                         status_hz=args.status_hz,
                         verbose=args.verbose,
                     )
+                except JC2Error:
+                    raise
                 except DBusError as ex:
-                    msg = _friendly_connect_error(ex)
-                    raise SystemExit(f"ERROR: {msg}")
+                    raise explain(ex, context="connecting controllers") from ex
                 except Exception as ex:
-                    raise SystemExit(f"ERROR: {ex}")
+                    raise explain(ex, context="running combined mode") from ex
 
                 return
 
             try:
                 started_session = _ensure_session(args.session)
+            except JC2Error:
+                raise
             except Exception as ex:
-                raise SystemExit(f"ERROR: failed to enter session mode: {ex}")
+                raise explain(ex, context="entering session mode") from ex
 
             mac = args.mac
 
@@ -656,7 +753,13 @@ def main():
                             print("Invalid choice.", file=sys.stderr)
 
             if not mac:
-                raise SystemExit("ERROR: provide --mac or use --auto")
+                raise UsageError(
+                    "No controller selected.",
+                    hints=[
+                        "Pass an address: --mac 98:E2:55:DF:56:13",
+                        "Or let jc2mouse discover one: --auto",
+                    ],
+                )
 
             chosen_macs = [mac]
 
@@ -681,17 +784,18 @@ def main():
                         status_hz=args.status_hz,
                         verbose=args.verbose,
                     )
+            except JC2Error:
+                raise
             except DBusError as ex:
-                msg = _friendly_connect_error(ex)
-                raise SystemExit(f"ERROR: {msg}")
+                raise explain(ex, context="connecting controller") from ex
             except Exception as ex:
-                raise SystemExit(f"ERROR: {ex}")
+                raise explain(ex, context="running driver") from ex
 
         try:
             asyncio.run(_do_run())
         except KeyboardInterrupt:
             print("\n[jc2] Stopped.", file=sys.stderr)
-            return 130
+            return int(ExitCode.INTERRUPTED)
         except SystemExit as ex:
             if _should_skip_disconnect_cleanup_on_error(ex):
                 skip_disconnect_cleanup = True
@@ -731,8 +835,12 @@ def main():
             asyncio.run(run_button_wizard(args.mac))
         except KeyboardInterrupt:
             print("\n[jc2] Stopped.", file=sys.stderr)
-            return 130
-        return 0
+            return int(ExitCode.INTERRUPTED)
+        except JC2Error:
+            raise
+        except Exception as ex:
+            raise explain(ex, context="button mapping") from ex
+        return int(ExitCode.OK)
 
     if args.cmd == "ns2pro":
         started_session = False
@@ -744,8 +852,10 @@ def main():
 
             try:
                 started_session = _ensure_session(args.session)
+            except JC2Error:
+                raise
             except Exception as ex:
-                raise SystemExit(f"ERROR: failed to enter session mode: {ex}")
+                raise explain(ex, context="entering session mode") from ex
 
             chosen_macs = [args.mac.upper()]
 
@@ -762,17 +872,18 @@ def main():
                     status_hz=args.status_hz,
                     verbose=args.verbose,
                 )
+            except JC2Error:
+                raise
             except DBusError as ex:
-                msg = _friendly_connect_error(ex)
-                raise SystemExit(f"ERROR: {msg}")
+                raise explain(ex, context="connecting controller") from ex
             except Exception as ex:
-                raise SystemExit(f"ERROR: {ex}")
+                raise explain(ex, context="running NS2 Pro driver") from ex
 
         try:
             asyncio.run(_do_ns2pro())
         except KeyboardInterrupt:
             print("\n[ns2pro] Stopped.", file=sys.stderr)
-            return 130
+            return int(ExitCode.INTERRUPTED)
         except SystemExit as ex:
             if _should_skip_disconnect_cleanup_on_error(ex):
                 skip_disconnect_cleanup = True
@@ -805,9 +916,29 @@ def main():
                     except Exception:
                         pass
 
-        return 0
+        return int(ExitCode.OK)
 
-    return 2
+    return int(ExitCode.USAGE)
+
+
+def main():
+    """Run the CLI, converting expected failures into codes + explanations."""
+    verbose = "--verbose" in sys.argv
+    try:
+        return _main()
+    except KeyboardInterrupt:
+        print("\n[jc2] Stopped.", file=sys.stderr)
+        return int(ExitCode.INTERRUPTED)
+    except SystemExit:
+        # argparse already prints usage and exits with code 2.
+        raise
+    except JC2Error as ex:
+        print(ex.format(verbose=verbose), file=sys.stderr)
+        return int(ex.code)
+    except Exception as ex:
+        err = explain(ex)
+        print(err.format(verbose=verbose), file=sys.stderr)
+        return int(err.code)
 
 
 if __name__ == "__main__":
