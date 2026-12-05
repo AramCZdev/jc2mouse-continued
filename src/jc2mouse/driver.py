@@ -15,7 +15,8 @@ except Exception:
     from evdev.device import AbsInfo  # fallback
 
 from jc2mouse.stick import StickScaler
-from jc2mouse.buttons import switch_face_to_xbox
+from jc2mouse.buttons import resolve_face_mode, switch_face_to_xbox
+from jc2mouse.identity import PadIdentity, combined_identity, pad_identity_mode, single_identity
 from jc2mouse.leds import set_player_led
 
 import inspect
@@ -223,6 +224,7 @@ class JC2OpticalMouse:
         notify_uuid: str | None = None,
         ctrl_uuid: str | None = None,
         verbose: bool = False,
+        side: str = "unknown",
     ):
         self.mac = mac.upper()
         self.notify_uuid = (notify_uuid or DEFAULT_NOTIFY_UUID).lower()
@@ -230,10 +232,15 @@ class JC2OpticalMouse:
         self.verbose = verbose
 
         # Device side: "right" / "left" / "unknown"
-        self.side = "unknown"
-        self._btn_face_idx = RIGHT_BTN_FACE_IDX
-        self._btn_misc_idx = RIGHT_BTN_MISC_IDX
-        self._stick_base_idx = STICK_BASE_RIGHT  # default until we detect side
+        self.side = side if side in ("left", "right") else "unknown"
+        if self.side == "left":
+            self._btn_face_idx = LEFT_BTN_FACE_IDX
+            self._btn_misc_idx = LEFT_BTN_MISC_IDX
+            self._stick_base_idx = STICK_BASE_LEFT
+        else:
+            self._btn_face_idx = RIGHT_BTN_FACE_IDX
+            self._btn_misc_idx = RIGHT_BTN_MISC_IDX
+            self._stick_base_idx = STICK_BASE_RIGHT
 
 
         # Left has no C button; use L+ZL hold for mode toggle
@@ -319,6 +326,8 @@ class JC2OpticalMouse:
             "west": False,
             "tl": False,
             "tr": False,
+            "tl2": False,
+            "tr2": False,
             "select": False,
             "start": False,
             "mode": False,
@@ -327,6 +336,7 @@ class JC2OpticalMouse:
             "ddown": False,
             "dleft": False,
             "dright": False,
+            "capture": False,
         }
 
         # cached GATT interfaces for restart logic
@@ -351,14 +361,11 @@ class JC2OpticalMouse:
         # defaults to Vendor=0x0001 Product=0x0001. Steam can then match the device GUID to an
         # existing virtual-gamepad profile (often seen as "MoltenGamepad") and apply its own
         # remapping (e.g. X/Y swapped only inside Steam).
-        #
-        # So: give jc2mouse a unique identity that won't collide with anyone else's uinput device.
 
         UINPUT_BUSTYPE = getattr(e, "BUS_VIRTUAL", 0x06)
         UINPUT_VENDOR  = 0x045E
         UINPUT_VERSION = 0x0001
         UINPUT_PRODUCT_MOUSE = 0x4A31
-        UINPUT_PRODUCT_PAD   = 0x028E
 
         self.ui_mouse = mk_uinput(
             {
@@ -380,24 +387,68 @@ class JC2OpticalMouse:
             verbose=self.verbose,
         )
 
-        self.ui_pad = mk_uinput(
-            {
-                e.EV_KEY: [
+        self.ui_pad = None
+        self._pad_identity: PadIdentity | None = None
+        self._face_mode = "positional"
+        self._pad_keys: tuple[int, ...] = ()
+        self._pad_axes: tuple[int, ...] = ()
+        if self.side != "unknown" or pad_identity_mode() == "xbox":
+            self._ensure_ui_pad()
+
+    def _ensure_ui_pad(self) -> None:
+        """Create the virtual gamepad once the Joy-Con side is known."""
+        if self.ui_pad is not None:
+            return
+
+        effective_side = self.side if self.side in ("left", "right") else "right"
+        ident = single_identity(effective_side)
+        self._pad_identity = ident
+        self._face_mode = resolve_face_mode(ident.face_mode)
+
+        if ident.is_nintendo:
+            if effective_side == "left":
+                keys = (
+                    e.BTN_Z,
+                    e.BTN_TL, e.BTN_TR,
+                    getattr(e, "BTN_TL2", e.BTN_TL), getattr(e, "BTN_TR2", e.BTN_TR),
+                    e.BTN_SELECT, e.BTN_THUMBL,
+                    e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT,
+                )
+                axes = (e.ABS_X, e.ABS_Y)
+            else:
+                keys = (
                     e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
                     e.BTN_TL, e.BTN_TR,
-                    e.BTN_SELECT, e.BTN_START, e.BTN_MODE, e.BTN_THUMBL,
-                    e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT,
-                ],
-                e.EV_ABS: [
-                    (e.ABS_X, AbsInfo(32768, 0, 65535, 0, 512, 0)),
-                    (e.ABS_Y, AbsInfo(32768, 0, 65535, 0, 512, 0)),
-                ],
+                    getattr(e, "BTN_TL2", e.BTN_TL), getattr(e, "BTN_TR2", e.BTN_TR),
+                    e.BTN_START, e.BTN_MODE,
+                    getattr(e, "BTN_THUMBR", e.BTN_THUMBL),
+                )
+                axes = (
+                    getattr(e, "ABS_RX", e.ABS_X),
+                    getattr(e, "ABS_RY", e.ABS_Y),
+                )
+        else:
+            keys = (
+                e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
+                e.BTN_TL, e.BTN_TR,
+                e.BTN_SELECT, e.BTN_START, e.BTN_MODE, e.BTN_THUMBL,
+                e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT,
+            )
+            axes = (e.ABS_X, e.ABS_Y)
+
+        self._pad_keys = keys
+        self._pad_axes = axes
+        abs_caps = [(ax, AbsInfo(32768, 0, 65535, 0, 512, 0)) for ax in axes]
+        self.ui_pad = mk_uinput(
+            {
+                e.EV_KEY: list(keys),
+                e.EV_ABS: abs_caps,
             },
-            name="jc2mouse (gamepad)",
-            bustype=UINPUT_BUSTYPE,
-            vendor=UINPUT_VENDOR,
-            product=UINPUT_PRODUCT_PAD,
-            version=UINPUT_VERSION,
+            name=ident.name,
+            bustype=ident.bustype,
+            vendor=ident.vendor,
+            product=ident.product,
+            version=ident.version,
             phys=f"jc2mouse/{self.mac}/pad",
             verbose=self.verbose,
         )
@@ -666,6 +717,8 @@ class JC2OpticalMouse:
         props = dev_obj.get_interface(PROP_IFACE)
 
         await self._detect_and_configure_side(props)
+        if self.side != "unknown":
+            self._ensure_ui_pad()
         if self.verbose:
             _stderr(f"[jc2][dbg] detected side={self.side} face_idx={self._btn_face_idx} misc_idx={self._btn_misc_idx}")
 
@@ -885,6 +938,9 @@ class JC2OpticalMouse:
         if new_mode == self.mode:
             return
 
+        if new_mode == "gamepad":
+            self._ensure_ui_pad()
+
         # release everything so we don't leave buttons stuck
         self._release_mouse_buttons()
         self._release_gamepad_buttons()
@@ -908,25 +964,14 @@ class JC2OpticalMouse:
         self._prev_middle = False
 
     def _release_gamepad_buttons(self):
+        if self.ui_pad is None:
+            return
+
         # release all gamepad buttons + center stick
-        self.ui_pad.write(e.EV_KEY, e.BTN_SOUTH, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_EAST, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_NORTH, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_WEST, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_TL, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_TR, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_SELECT, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_START, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_MODE, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_THUMBL, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_DPAD_UP, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_DPAD_DOWN, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_DPAD_LEFT, 0)
-        self.ui_pad.write(e.EV_KEY, e.BTN_DPAD_RIGHT, 0)
-
-
-        self.ui_pad.write(e.EV_ABS, e.ABS_X, 32768)
-        self.ui_pad.write(e.EV_ABS, e.ABS_Y, 32768)
+        for keycode in self._pad_keys:
+            self.ui_pad.write(e.EV_KEY, keycode, 0)
+        for abscode in self._pad_axes:
+            self.ui_pad.write(e.EV_ABS, abscode, 32768)
         self.ui_pad.syn()
 
         for k in self._gp_prev:
@@ -1052,18 +1097,33 @@ class JC2OpticalMouse:
 
         return wrote
 
+    def _emit_gp_btn(self, keycode: int, name: str, pressed: bool) -> None:
+        prev = self._gp_prev.get(name, False)
+        if pressed != prev:
+            self.ui_pad.write(e.EV_KEY, keycode, 1 if pressed else 0)
+            self._gp_prev[name] = pressed
+
     def _emit_gamepad_stick(self, x12: int, y12: int, cx: int, cy: int):
         """
-        Gamepad mode: emit ABS_X/ABS_Y with a side-aware 90° rotation.
+        Gamepad mode: emit stick axes matching the active virtual identity.
 
-        Coordinate convention here:
-          dx = +right
-          dy = +up  (we compute dy = cy - y12)
-
-        Right Joy-Con held sideways rail-up is a clockwise rotation.
-        Left  Joy-Con held sideways rail-up is a counter-clockwise rotation.
+        When emulating a Nintendo Joy-Con 1 ("Joy-Con (L)" / "Joy-Con (R)"),
+        SDL/Steam expects unrotated vertical Joy-Con axes (ABS_X/Y on Left,
+        ABS_RX/RY on Right) and applies the 90° sideways rotation itself.
+        For the legacy Xbox identity, emit pre-rotated ABS_X/ABS_Y.
         """
+        if self.ui_pad is None:
+            return
+
         sx, sy = self._stick_delta(x12, y12, cx, cy)
+        if self._pad_identity is not None and self._pad_identity.is_nintendo:
+            ax, ay = _abs_from_rxry(sx, sy)
+            x_code, y_code = self._pad_axes
+            self.ui_pad.write(e.EV_ABS, x_code, ax)
+            self.ui_pad.write(e.EV_ABS, y_code, ay)
+            self.ui_pad.syn()
+            return
+
         dx = sx
         dy = -sy  # raw y is down-positive; gamepad uses up-positive
 
@@ -1114,12 +1174,14 @@ class JC2OpticalMouse:
                 self._btn_face_idx = LEFT_BTN_FACE_IDX
                 self._btn_misc_idx = LEFT_BTN_MISC_IDX
                 self._stick_base_idx = STICK_BASE_LEFT
+                self._ensure_ui_pad()
 
             elif right_hint and not left_hint:
                 self.side = "right"
                 self._btn_face_idx = RIGHT_BTN_FACE_IDX
                 self._btn_misc_idx = RIGHT_BTN_MISC_IDX
                 self._stick_base_idx = STICK_BASE_RIGHT
+                self._ensure_ui_pad()
 
 
 
@@ -1212,57 +1274,42 @@ class JC2OpticalMouse:
                 self.ui_mouse.syn()
 
             else:
-                # -------------------------
-                # GAMEPAD MODE (Right Joy-Con 2, held sideways, rail up)
-                # -------------------------
-                # In this physical orientation, the printed Joy-Con letters end up at:
-                #   North (top)    = Y
-                #   East  (right)  = X
-                #   South (bottom) = A
-                #   West  (left)   = B
-                #
-                # We emit an Xbox-style positional gamepad:
-                #   Xbox A = BTN_SOUTH
-                #   Xbox B = BTN_EAST
-                #   Xbox X = BTN_WEST
-                #   Xbox Y = BTN_NORTH
-                #
-                # The virtual device stays Xbox-shaped, but the printed Switch
-                # labels are preserved: pressing A produces Xbox A, pressing B
-                # produces Xbox B, and so on. Set JC2_FACE_BUTTONS=positional
-                # to map by physical position instead.
-
-                # Physical Joy-Con letters from packet:
-                # a,b,x,y correspond to the printed labels on the Joy-Con.
-                gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(a, b, x, y)
-
-                # shoulders: SL/SR -> LB/RB
-                gp_tl = sl
-                gp_tr = sr
-
-                # + and HOME mapping
+                self._ensure_ui_pad()
                 plus = btn_pressed(data, BTN5, BTN_PLUS)
-                gp_start  = plus        # +    -> START
-                gp_select = home        # HOME -> SELECT/BACK
 
-                # optional: R3 -> THUMBL
-                gp_thumb = r3
+                if self._pad_identity is not None and self._pad_identity.is_nintendo:
+                    # Joy-Con (R) hid-nintendo layout (05006ea07e0500000720000001800000).
+                    gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(
+                        a, b, x, y, mode=self._face_mode
+                    )
+                    btn_thumb_r = getattr(e, "BTN_THUMBR", e.BTN_THUMBL)
+                    btn_tl2 = getattr(e, "BTN_TL2", e.BTN_TL)
+                    btn_tr2 = getattr(e, "BTN_TR2", e.BTN_TR)
 
-                def emit_btn(keycode, name, pressed):
-                    prev = self._gp_prev[name]
-                    if pressed != prev:
-                        self.ui_pad.write(e.EV_KEY, keycode, 1 if pressed else 0)
-                        self._gp_prev[name] = pressed
-
-                emit_btn(e.BTN_SOUTH,  "south",  gp_south)
-                emit_btn(e.BTN_EAST,   "east",   gp_east)
-                emit_btn(e.BTN_WEST,   "west",   gp_west)
-                emit_btn(e.BTN_NORTH,  "north",  gp_north)
-                emit_btn(e.BTN_TL,     "tl",     gp_tl)
-                emit_btn(e.BTN_TR,     "tr",     gp_tr)
-                emit_btn(e.BTN_SELECT, "select", gp_select)
-                emit_btn(e.BTN_START,  "start",  gp_start)
-                emit_btn(e.BTN_THUMBL, "thumb",  gp_thumb)
+                    self._emit_gp_btn(e.BTN_SOUTH, "south", gp_south)
+                    self._emit_gp_btn(e.BTN_EAST,  "east",  gp_east)
+                    self._emit_gp_btn(e.BTN_NORTH, "north", gp_north)
+                    self._emit_gp_btn(e.BTN_WEST,  "west",  gp_west)
+                    self._emit_gp_btn(e.BTN_TL,    "tl",    sl)
+                    self._emit_gp_btn(e.BTN_TR,    "tr",    sh)
+                    self._emit_gp_btn(btn_tl2,     "tl2",   sr)
+                    self._emit_gp_btn(btn_tr2,     "tr2",   tr)
+                    self._emit_gp_btn(e.BTN_START, "start", plus)
+                    self._emit_gp_btn(e.BTN_MODE,  "mode",  home)
+                    self._emit_gp_btn(btn_thumb_r, "thumb", r3)
+                else:
+                    gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(
+                        a, b, x, y, mode=self._face_mode
+                    )
+                    self._emit_gp_btn(e.BTN_SOUTH,  "south",  gp_south)
+                    self._emit_gp_btn(e.BTN_EAST,   "east",   gp_east)
+                    self._emit_gp_btn(e.BTN_WEST,   "west",   gp_west)
+                    self._emit_gp_btn(e.BTN_NORTH,  "north",  gp_north)
+                    self._emit_gp_btn(e.BTN_TL,     "tl",     sl)
+                    self._emit_gp_btn(e.BTN_TR,     "tr",     sr)
+                    self._emit_gp_btn(e.BTN_SELECT, "select", home)
+                    self._emit_gp_btn(e.BTN_START,  "start",  plus)
+                    self._emit_gp_btn(e.BTN_THUMBL, "thumb",  r3)
 
                 self.ui_pad.syn()
         else:
@@ -1315,58 +1362,37 @@ class JC2OpticalMouse:
                 self.ui_mouse.syn()
 
             else:
-                # -------------------------
-                # Left Joy-Con 2 — GAMEPAD MODE (held sideways, rail up)
-                # -------------------------
-                # The "face cluster" is a D-pad bitfield in vertical orientation.
-                # When held sideways (counter-clockwise rotation):
-                #   Physical Up    (was D-pad Right) -> Xbox Y (BTN_NORTH)
-                #   Physical Right (was D-pad Down)  -> Xbox B (BTN_EAST)
-                #   Physical Down  (was D-pad Left)  -> Xbox A (BTN_SOUTH)
-                #   Physical Left  (was D-pad Up)    -> Xbox X (BTN_WEST)
+                self._ensure_ui_pad()
 
-                phys_up    = dright
-                phys_right = ddown
-                phys_down  = dleft
-                phys_left  = dup
+                if self._pad_identity is not None and self._pad_identity.is_nintendo:
+                    # Joy-Con (L) hid-nintendo layout (050067007e0500000620000001800000).
+                    # L/ZL stay unpressed here since holding L+ZL toggles mouse/gamepad mode.
+                    btn_tl2 = getattr(e, "BTN_TL2", e.BTN_TL)
+                    btn_tr2 = getattr(e, "BTN_TR2", e.BTN_TR)
 
-                # Map the rotated d-pad to Xbox face buttons positionally:
-                # Up -> Y (north), Right -> B (east), Down -> A (south), Left -> X (west).
-                gp_north = phys_up     # Xbox Y
-                gp_east  = phys_right  # Xbox B
-                gp_south = phys_down   # Xbox A
-                gp_west  = phys_left   # Xbox X
+                    self._emit_gp_btn(e.BTN_Z,          "capture", capture)
+                    self._emit_gp_btn(e.BTN_TL,         "tl",      False)
+                    self._emit_gp_btn(e.BTN_TR,         "tr",      sl)
+                    self._emit_gp_btn(btn_tl2,          "tl2",     False)
+                    self._emit_gp_btn(btn_tr2,          "tr2",     sr)
+                    self._emit_gp_btn(e.BTN_SELECT,     "select",  minus)
+                    self._emit_gp_btn(e.BTN_THUMBL,     "thumb",   l3)
+                    self._emit_gp_btn(e.BTN_DPAD_UP,    "dup",     dup)
+                    self._emit_gp_btn(e.BTN_DPAD_DOWN,  "ddown",   ddown)
+                    self._emit_gp_btn(e.BTN_DPAD_LEFT,  "dleft",   dleft)
+                    self._emit_gp_btn(e.BTN_DPAD_RIGHT, "dright",  dright)
+                else:
+                    # Legacy Xbox sideways single-pad mapping (counter-clockwise 90°).
+                    self._emit_gp_btn(e.BTN_SOUTH,  "south",  dleft)
+                    self._emit_gp_btn(e.BTN_EAST,   "east",   ddown)
+                    self._emit_gp_btn(e.BTN_WEST,   "west",   dup)
+                    self._emit_gp_btn(e.BTN_NORTH,  "north",  dright)
 
-                # SL/SR should act as LB/RB in horizontal mode
-                gp_tl = sl
-                gp_tr = sr
-
-                # Start/Select
-                gp_select = minus
-                gp_start  = capture
-
-                # Stick click
-                gp_thumb = l3
-
-                # L/ZL are reserved for mode-toggle chord; do not emit them in gamepad mode.
-                # (No mapping here by design.)
-
-                def emit_btn(keycode, name, pressed):
-                    prev = self._gp_prev[name]
-                    if pressed != prev:
-                        self.ui_pad.write(e.EV_KEY, keycode, 1 if pressed else 0)
-                        self._gp_prev[name] = pressed
-
-                emit_btn(e.BTN_SOUTH,  "south",  gp_south)
-                emit_btn(e.BTN_EAST,   "east",   gp_east)
-                emit_btn(e.BTN_WEST,   "west",   gp_west)
-                emit_btn(e.BTN_NORTH,  "north",  gp_north)
-
-                emit_btn(e.BTN_TL,     "tl",     gp_tl)
-                emit_btn(e.BTN_TR,     "tr",     gp_tr)
-                emit_btn(e.BTN_SELECT, "select", gp_select)
-                emit_btn(e.BTN_START,  "start",  gp_start)
-                emit_btn(e.BTN_THUMBL, "thumb",  gp_thumb)
+                    self._emit_gp_btn(e.BTN_TL,     "tl",     sl)
+                    self._emit_gp_btn(e.BTN_TR,     "tr",     sr)
+                    self._emit_gp_btn(e.BTN_SELECT, "select", minus)
+                    self._emit_gp_btn(e.BTN_START,  "start",  capture)
+                    self._emit_gp_btn(e.BTN_THUMBL, "thumb",  l3)
 
                 self.ui_pad.syn()
 
@@ -1529,7 +1555,14 @@ class JC2OpticalMouse:
         self._pump_task = asyncio.create_task(_pump())
 
 
-async def run(mac: str, *, status: bool = True, status_hz: float = 5.0, verbose: bool = False):
+async def run(
+    mac: str,
+    *,
+    status: bool = True,
+    status_hz: float = 5.0,
+    verbose: bool = False,
+    side: str = "unknown",
+):
     """
     New-kernel resilient bringup:
       - Keep retrying connect+start if BlueZ drops during gatt-client init.
@@ -1541,7 +1574,7 @@ async def run(mac: str, *, status: bool = True, status_hz: float = 5.0, verbose:
 
     while True:
         attempt += 1
-        drv = JC2OpticalMouse(mac, verbose=verbose)
+        drv = JC2OpticalMouse(mac, verbose=verbose, side=side)
 
         try:
             _stderr(f"[jc2] Bringup attempt {attempt} ...")
@@ -2243,22 +2276,24 @@ class _CombinedUInput:
     def __init__(self, left_mac: str, right_mac: str, *, verbose: bool = False):
         self.verbose = verbose
 
-        UINPUT_BUSTYPE = getattr(e, "BUS_VIRTUAL", 0x06)
-        # Xbox 360 wired controller identity (Steam/xpad-friendly)
-        UINPUT_VENDOR = 0x045E
-        UINPUT_PRODUCT = 0x028E
-        UINPUT_VERSION = 0x0001
+        ident = combined_identity()
+        self.identity = ident
+        self.face_mode = resolve_face_mode(ident.face_mode)
+        self.capture_key = e.BTN_Z if ident.is_nintendo else getattr(e, "BTN_MISC", e.BTN_MODE)
 
-        # Combined gamepad
+        UINPUT_BUSTYPE = getattr(e, "BUS_VIRTUAL", 0x06)
+
+        # Combined gamepad (Nintendo Switch Combined Joy-Cons by default;
+        # set JC2_PAD_IDENTITY=xbox for the legacy Xbox 360 identity).
         self.ui_pad = mk_uinput(
             {
                 e.EV_KEY: [
-                    e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH,
+                    e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
+                    self.capture_key,
                     e.BTN_TL, e.BTN_TR, getattr(e, "BTN_TL2", e.BTN_TL), getattr(e, "BTN_TR2", e.BTN_TR),
                     e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
                     e.BTN_THUMBL, getattr(e, "BTN_THUMBR", e.BTN_THUMBL),
                     e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT,
-                    getattr(e, "BTN_MISC", e.BTN_MODE),
                 ],
                 e.EV_ABS: [
                     (e.ABS_X, AbsInfo(32768, 0, 65535, 0, 512, 0)),
@@ -2267,11 +2302,11 @@ class _CombinedUInput:
                     (getattr(e, "ABS_RY", e.ABS_Y), AbsInfo(32768, 0, 65535, 0, 512, 0)),
                 ],
             },
-            name="jc2mouse (combined gamepad)",
-            bustype=UINPUT_BUSTYPE,
-            vendor=UINPUT_VENDOR,
-            product=UINPUT_PRODUCT,
-            version=UINPUT_VERSION,
+            name=ident.name,
+            bustype=ident.bustype,
+            vendor=ident.vendor,
+            product=ident.product,
+            version=ident.version,
             phys=f"jc2mouse/{left_mac}+{right_mac}/combined",
             verbose=self.verbose,
         )
@@ -2490,12 +2525,12 @@ async def run_combined(
         BTN_TL2 = getattr(e, "BTN_TL2", e.BTN_TL)
         BTN_TR2 = getattr(e, "BTN_TR2", e.BTN_TR)
         BTN_THUMBR = getattr(e, "BTN_THUMBR", e.BTN_THUMBL)
-        BTN_MISC = getattr(e, "BTN_MISC", e.BTN_MODE)
+        BTN_CAPTURE = ui.capture_key
 
         # Combined mode is VERTICAL orientation.
-        # The virtual device stays Xbox-shaped (South=A, East=B, West=X, North=Y),
-        # but the printed Switch labels are preserved: Switch A/B/X/Y map to
-        # Xbox A/B/X/Y. Set JC2_FACE_BUTTONS=positional for position mapping.
+        # Under the default Nintendo Switch Combined Joy-Cons identity, face buttons
+        # expose physical positions (South=B, East=A, West=Y, North=X) so SDL/Steam
+        # applies Switch labels cleanly. Set JC2_FACE_BUTTONS to override.
 
         while True:
             await asyncio.sleep(period)
@@ -2546,7 +2581,7 @@ async def run_combined(
             pad_dirty |= ui._emit_btn(BTN_TL2,      "tl2",    lt)
             pad_dirty |= ui._emit_btn(e.BTN_SELECT, "select", select)
             pad_dirty |= ui._emit_btn(e.BTN_THUMBL, "thumbl", l3)
-            pad_dirty |= ui._emit_btn(BTN_MISC,     "misc",   capture)
+            pad_dirty |= ui._emit_btn(BTN_CAPTURE,  "misc",   capture)
 
             # Combined mode is VERTICAL orientation: direct dpad mapping
             pad_dirty |= ui._emit_btn(e.BTN_DPAD_UP,    "dup",    bool(left.btn.get("dup", False)))
@@ -2580,8 +2615,9 @@ async def run_combined(
                 guide = bool(right.btn.get("home", False))
                 r3 = bool(right.btn.get("r3", False))
 
-                # Xbox layout, Switch printed labels (see buttons.py)
-                gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(a, b, x, y)
+                gp_south, gp_east, gp_west, gp_north = switch_face_to_xbox(
+                    a, b, x, y, mode=ui.face_mode
+                )
 
                 pad_dirty |= ui._emit_btn(e.BTN_SOUTH, "south", gp_south)
                 pad_dirty |= ui._emit_btn(e.BTN_EAST,  "east",  gp_east)

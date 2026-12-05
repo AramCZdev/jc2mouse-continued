@@ -783,6 +783,7 @@ def _main():
                         status=(not args.no_status),
                         status_hz=args.status_hz,
                         verbose=args.verbose,
+                        side=chosen_side,
                     )
             except JC2Error:
                 raise

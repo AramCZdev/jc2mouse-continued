@@ -23,6 +23,14 @@ if FACE_BUTTON_MODE not in _VALID_MODES:
     FACE_BUTTON_MODE = "nintendo"
 
 
+def resolve_face_mode(default: str = FACE_BUTTON_MODE) -> str:
+    """Return the active face-button mode, honouring ``JC2_FACE_BUTTONS`` if set."""
+    override = os.environ.get("JC2_FACE_BUTTONS", "").strip().lower()
+    if override in _VALID_MODES:
+        return override
+    return default if default in _VALID_MODES else "nintendo"
+
+
 def switch_face_to_xbox(
     a: bool,
     b: bool,

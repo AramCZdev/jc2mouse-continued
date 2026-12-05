@@ -19,7 +19,8 @@ except Exception:
     from evdev.device import AbsInfo
 
 from jc2mouse.stick import StickScaler
-from jc2mouse.buttons import switch_face_to_xbox
+from jc2mouse.buttons import resolve_face_mode, switch_face_to_xbox
+from jc2mouse.identity import pro_identity
 from jc2mouse.leds import set_player_led
 
 
@@ -249,35 +250,46 @@ class NS2ProGamepad:
         self.left_stick = _StickCal(LEFT_STICK_BASE)
         self.right_stick = _StickCal(RIGHT_STICK_BASE)
 
-        UINPUT_BUSTYPE = getattr(e, "BUS_VIRTUAL", 0x06)
-        UINPUT_VENDOR  = 0x045E
-        UINPUT_PRODUCT = 0x028E
-        UINPUT_VERSION = 0x0001
+        ident = pro_identity()
+        self.identity = ident
+        self.face_mode = resolve_face_mode(ident.face_mode)
+        self.capture_key = e.BTN_Z if ident.is_nintendo else getattr(e, "BTN_MISC", e.BTN_MODE)
+
+        keys = [
+            e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
+            self.capture_key,
+            e.BTN_TL, e.BTN_TR,
+            getattr(e, "BTN_TL2", e.BTN_TL),
+            getattr(e, "BTN_TR2", e.BTN_TR),
+            e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
+            e.BTN_THUMBL, getattr(e, "BTN_THUMBR", e.BTN_THUMBL),
+        ]
+        abs_caps = [
+            (e.ABS_X, AbsInfo(32768, 0, 65535, 0, 512, 0)),
+            (e.ABS_Y, AbsInfo(32768, 0, 65535, 0, 512, 0)),
+            (getattr(e, "ABS_RX", e.ABS_X), AbsInfo(32768, 0, 65535, 0, 512, 0)),
+            (getattr(e, "ABS_RY", e.ABS_Y), AbsInfo(32768, 0, 65535, 0, 512, 0)),
+        ]
+        if ident.is_nintendo:
+            abs_caps.extend([
+                (e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0)),
+                (e.ABS_HAT0Y, AbsInfo(0, -1, 1, 0, 0, 0)),
+            ])
+        else:
+            keys.extend([
+                e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT,
+            ])
 
         self.ui = mk_uinput(
             {
-                e.EV_KEY: [
-                    e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH,
-                    e.BTN_TL, e.BTN_TR,
-                    getattr(e, "BTN_TL2", e.BTN_TL),
-                    getattr(e, "BTN_TR2", e.BTN_TR),
-                    e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
-                    e.BTN_THUMBL, getattr(e, "BTN_THUMBR", e.BTN_THUMBL),
-                    e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT,
-                    getattr(e, "BTN_MISC", e.BTN_MODE),
-                ],
-                e.EV_ABS: [
-                    (e.ABS_X, AbsInfo(32768, 0, 65535, 0, 512, 0)),
-                    (e.ABS_Y, AbsInfo(32768, 0, 65535, 0, 512, 0)),
-                    (getattr(e, "ABS_RX", e.ABS_X), AbsInfo(32768, 0, 65535, 0, 512, 0)),
-                    (getattr(e, "ABS_RY", e.ABS_Y), AbsInfo(32768, 0, 65535, 0, 512, 0)),
-                ],
+                e.EV_KEY: keys,
+                e.EV_ABS: abs_caps,
             },
-            name="jc2mouse (ns2 pro)",
-            bustype=UINPUT_BUSTYPE,
-            vendor=UINPUT_VENDOR,
-            product=UINPUT_PRODUCT,
-            version=UINPUT_VERSION,
+            name=ident.name,
+            bustype=ident.bustype,
+            vendor=ident.vendor,
+            product=ident.product,
+            version=ident.version,
             phys=f"jc2mouse/{self.mac}/ns2pro",
             verbose=self.verbose,
         )
@@ -293,6 +305,7 @@ class NS2ProGamepad:
         self.prev_axes = {
             "lx": 32768, "ly": 32768,
             "rx": 32768, "ry": 32768,
+            "hx": 0, "hy": 0,
         }
 
     async def _get_managed_objects(self):
@@ -555,7 +568,7 @@ class NS2ProGamepad:
         x = bool(b4 & BIT_X)   # printed X (physical north)
         y = bool(b4 & BIT_Y)   # printed Y (physical west)
 
-        south, east, west, north = switch_face_to_xbox(a, b, x, y)
+        south, east, west, north = switch_face_to_xbox(a, b, x, y, mode=self.face_mode)
 
         self._emit_btn(e.BTN_SOUTH, "south", south)
         self._emit_btn(e.BTN_EAST,  "east",  east)
@@ -566,7 +579,6 @@ class NS2ProGamepad:
         BTN_TL2 = getattr(e, "BTN_TL2", e.BTN_TL)
         BTN_TR2 = getattr(e, "BTN_TR2", e.BTN_TR)
         BTN_THUMBR = getattr(e, "BTN_THUMBR", e.BTN_THUMBL)
-        BTN_MISC = getattr(e, "BTN_MISC", e.BTN_MODE)
 
         # Based on current confirmed behavior:
         #   Right bumper  -> b4 & 0x40
@@ -579,18 +591,26 @@ class NS2ProGamepad:
         self._emit_btn(BTN_TR2,   "tr2",  bool(b4 & BIT_R_TRIGGER_B4))
 
         # misc/system
-        self._emit_btn(e.BTN_SELECT, "select", bool(b5 & BIT_SELECT))
-        self._emit_btn(e.BTN_START,  "start",  bool(b5 & BIT_START))
-        self._emit_btn(e.BTN_MODE,   "mode",   bool(b5 & BIT_HOME))
-        self._emit_btn(e.BTN_THUMBL, "thumbl", bool(b5 & BIT_THUMBL))
-        self._emit_btn(BTN_THUMBR,   "thumbr", bool(b5 & BIT_THUMBR))
-        self._emit_btn(BTN_MISC,     "misc",   bool(b5 & BIT_CAPTURE))
+        self._emit_btn(e.BTN_SELECT,  "select", bool(b5 & BIT_SELECT))
+        self._emit_btn(e.BTN_START,   "start",  bool(b5 & BIT_START))
+        self._emit_btn(e.BTN_MODE,    "mode",   bool(b5 & BIT_HOME))
+        self._emit_btn(e.BTN_THUMBL,  "thumbl", bool(b5 & BIT_THUMBL))
+        self._emit_btn(BTN_THUMBR,    "thumbr", bool(b5 & BIT_THUMBR))
+        self._emit_btn(self.capture_key, "misc", bool(b5 & BIT_CAPTURE))
 
         # dpad
-        self._emit_btn(e.BTN_DPAD_UP,    "dup",    bool(b6 & BIT_DUP))
-        self._emit_btn(e.BTN_DPAD_DOWN,  "ddown",  bool(b6 & BIT_DDOWN))
-        self._emit_btn(e.BTN_DPAD_LEFT,  "dleft",  bool(b6 & BIT_DLEFT))
-        self._emit_btn(e.BTN_DPAD_RIGHT, "dright", bool(b6 & BIT_DRIGHT))
+        dup = bool(b6 & BIT_DUP)
+        ddown = bool(b6 & BIT_DDOWN)
+        dleft = bool(b6 & BIT_DLEFT)
+        dright = bool(b6 & BIT_DRIGHT)
+        if self.identity.is_nintendo:
+            self._emit_axis(e.ABS_HAT0X, "hx", (-1 if dleft else 0) + (1 if dright else 0))
+            self._emit_axis(e.ABS_HAT0Y, "hy", (-1 if dup else 0) + (1 if ddown else 0))
+        else:
+            self._emit_btn(e.BTN_DPAD_UP,    "dup",    dup)
+            self._emit_btn(e.BTN_DPAD_DOWN,  "ddown",  ddown)
+            self._emit_btn(e.BTN_DPAD_LEFT,  "dleft",  dleft)
+            self._emit_btn(e.BTN_DPAD_RIGHT, "dright", dright)
 
         self._emit_state()
 
