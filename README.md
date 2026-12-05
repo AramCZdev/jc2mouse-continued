@@ -10,7 +10,7 @@ It currently supports:
 - **Combined Joy-Con 2 mode**
   - Left + Right as one full virtual controller
   - optional **right-side mouse overlay**
-- **Nintendo Switch 2 Pro Controller mode**
+- **Nintendo Switch 2 Pro Controller mode (UNTESTED SINCE I DO NOT OWN THIS)**
   - full gamepad via uinput
 - **Player 1 LED** on every connected controller
 
