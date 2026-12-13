@@ -1,15 +1,21 @@
-"""Face-button mapping for the virtual Xbox-style gamepad.
+"""Face-button mapping for the virtual gamepad.
 
-The virtual device keeps an Xbox layout (A south, B east, X west, Y north) so
-Steam and games recognise it without special handling. What changes is which
-physical Switch 2 button drives each virtual button.
+The virtual gamepad exposes the standard Linux positions
+(south/east/west/north). Which physical Switch 2 button drives each virtual
+position depends on the identity in use.
 
-``nintendo`` (default) keeps the printed label: pressing the button marked A
-on the controller produces A on the virtual pad, even though that puts it in
-the east position instead of the Xbox south position.
+With the default Nintendo/Joy-Con identity, SDL and Steam apply the native
+Nintendo layout themselves, so jc2mouse must send the **physical positions**:
+the bottom button is south, the right button east, and so on.
 
-``positional`` keeps the physical position instead: the bottom button is
-always A, the right button B, and so on.
+With ``JC2_PAD_IDENTITY=xbox`` the virtual pad is an Xbox 360 controller
+instead. ``JC2_FACE_BUTTONS`` then selects the mapping:
+
+- ``nintendo`` keeps the printed label: pressing the button marked A on the
+  controller produces A on the virtual pad, even though that puts it in the
+  east position instead of the Xbox south position.
+- ``positional`` keeps the physical position instead: the bottom button is
+  always A, the right button B, and so on.
 """
 
 from __future__ import annotations

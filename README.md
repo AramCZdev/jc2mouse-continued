@@ -56,7 +56,8 @@ So the normal recommendation is:
 ### 2) Combined Joy-Con 2 mode
 
 - Left + Right exposed as one full virtual gamepad
-- Xbox-style face-button layout for better Linux / Steam compatibility
+- Presents as **Nintendo Switch Combined Joy-Cons** by default, so Steam and
+  SDL use their built-in Nintendo mappings and Switch button labels
 - Right stick, left stick, shoulders, triggers, d-pad, etc.
 - **Right-only mouse overlay**:
   - press **C** on the Right Joy-Con
@@ -69,19 +70,33 @@ So the normal recommendation is:
 - Exposed as a full virtual gamepad
 - Can also be run directly through the dedicated ns2pro path if needed
 
-### Face-button mapping
+### Controller identity and face-button mapping
 
-The virtual device keeps an **Xbox layout**, so Steam and games recognise it
-without special handling. By default it also preserves the **printed Switch 2
-labels**: pressing **A** produces A, **B** produces B, **X** produces X, and
-**Y** produces Y, even though that puts A in the east position rather than the
-Xbox south position.
+By default jc2mouse exposes **Nintendo Switch 1 controller identities**:
 
-If you prefer Xbox physical positions instead (bottom = A, right = B,
-left = X, top = Y):
+- single Left / Right Joy-Con 2 → `Joy-Con (L)` / `Joy-Con (R)`
+- combined Joy-Con 2 → `Nintendo Switch Combined Joy-Cons`
+- Switch 2 Pro Controller → `Nintendo Switch Pro Controller`
+
+SDL and Steam already ship mappings for those devices, so the native Nintendo
+A/B and X/Y layout is applied for us and games can show Switch labels. In this
+mode jc2mouse sends the **physical button positions**: A is east, B is south,
+X is north, and Y is west, matching the printed labels.
+
+To restore the old Xbox 360 controller identity instead:
 
 ```bash
-sudo -E env JC2_FACE_BUTTONS=positional .venv/bin/jc2mouse run --auto --combined
+sudo -E env JC2_PAD_IDENTITY=xbox .venv/bin/jc2mouse run --auto --combined
+```
+
+With the Xbox identity, `JC2_FACE_BUTTONS` selects the face-button behaviour:
+
+- `nintendo` (default) keeps the printed label (pressing A produces A)
+- `positional` keeps the physical position (bottom = A, right = B, left = X, top = Y)
+
+```bash
+sudo -E env JC2_PAD_IDENTITY=xbox JC2_FACE_BUTTONS=positional \
+  .venv/bin/jc2mouse run --auto --combined
 ```
 
 ### Player LED
@@ -99,10 +114,13 @@ not stick on the first connect, reconnecting will set it again.
 - `src/jc2mouse/cli.py` — CLI, discovery, session handling
 - `src/jc2mouse/driver.py` — Joy-Con 2 driver logic
 - `src/jc2mouse/ns2pro.py` — Switch 2 Pro Controller driver
+- `src/jc2mouse/identity.py` — virtual Joy-Con / Xbox identities
 - `src/jc2mouse/buttons.py` — face-button label/position mapping
 - `src/jc2mouse/stick.py` — stick span calibration and scaling
 - `src/jc2mouse/leds.py` — player-LED command
+- `src/jc2mouse/errors.py` — stable exit codes and error explanations
 - `src/jc2mouse/mapper.py` — developer button-mapping helper
+- `tests/` — unit tests (`python -m unittest discover -s tests`)
 - `scripts/setup.sh` — installs helper/service files
 - `scripts/jc2-session.sh` — session-mode helper
 - `scripts/build_bluez.sh` — optional patched BlueZ build/install script
@@ -245,7 +263,7 @@ sudo jc2-session stop
 sudo -E .venv/bin/jc2mouse run --auto
 ```
 
-The default `--session auto` behavior will attempt to use the optional session helper path when appropriate.
+If you pass `--session auto`, jc2mouse will use the optional session helper path when it is available. The default is `--session off`, which leaves your current Bluetooth daemon alone.
 
 If you explicitly want to avoid any session changes:
 
