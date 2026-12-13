@@ -23,13 +23,26 @@ import inspect
 import importlib.metadata as _ilmd
 
 
+_KNOWN_UINPUT_KWARGS = {
+    "events", "name", "vendor", "product", "version", "bustype",
+    "devnode", "phys", "input_props", "max_effects",
+}
+
+
 def _uinput_ctor_kwargs_supported() -> set[str]:
     """Return the accepted kwarg names for evdev.UInput.__init__()."""
     try:
-        return set(inspect.signature(UInput.__init__).parameters.keys())
+        params = inspect.signature(UInput.__init__).parameters
     except Exception:
         # If signature inspection fails, assume the common documented kwargs.
-        return {"events", "name", "vendor", "product", "version", "bustype", "devnode", "phys", "input_props", "max_effects"}
+        return set(_KNOWN_UINPUT_KWARGS)
+
+    # A **kwargs-style constructor accepts every documented kwarg.  This also
+    # keeps identity kwargs intact in tests that replace UInput with a stub.
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return set(_KNOWN_UINPUT_KWARGS)
+
+    return set(params.keys())
 
 
 def mk_uinput(caps: dict, *, verbose: bool = False, **kwargs):

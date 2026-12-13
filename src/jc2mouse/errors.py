@@ -107,8 +107,9 @@ class SessionModeError(JC2Error):
 
 _PAIR_HINTS = [
     "Put the controller in pairing mode and hold the small PAIR button until it connects.",
-    "Do not press other buttons while it connects.",
+    "Do not press other buttons while it connects; button presses can abort the pending LE link.",
     "If the LEDs stop flashing before it connects, hold PAIR again and retry.",
+    "If it was connected before, clear the stale entry: bluetoothctl disconnect <MAC>; bluetoothctl remove <MAC>; then retry.",
     "Check the controller has charge and is not still connected to a Switch 2.",
 ]
 
